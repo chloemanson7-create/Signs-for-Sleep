@@ -415,6 +415,51 @@ const offsetDate = (dateStr, delta) => {
   return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,"0")}-${String(dt.getDate()).padStart(2,"0")}`;
 };
 
+// ── SUPPORT PAUSE ────────────────────────────────────────────────────────────
+// Chloé can pause a client's support (Foundations / Gentle Start). While paused the progress bar
+// stays exactly where it was, the days paused are counted, and the support end date (plus the
+// Gentle Start text-support week, if the pause falls inside it) moves out by those days.
+// Columns on clients (see support-pause.sql):
+//   support_paused_from (date)        the day the CURRENT pause starts (future date = scheduled)
+//   support_paused_reason (text)      Chloé's private note for the current pause
+//   support_paused_total_days (int)   days from pauses that have already finished
+//   support_pause_log (jsonb)         [{ from, to, days, reason }] finished pauses
+const startOfLocalDay = (ymd) => {
+  const [y, m, d] = String(ymd).slice(0, 10).split("-").map(Number);
+  return new Date(y, m - 1, d, 0, 0, 0, 0);
+};
+const fmtYmd = (ymd, withYear = true) =>
+  startOfLocalDay(ymd).toLocaleDateString("en-AU", { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}) });
+const dayWord = (n) => `${n} day${n === 1 ? "" : "s"}`;
+
+const supportPauseState = (c) => {
+  const from = c && c.support_paused_from ? String(c.support_paused_from).slice(0, 10) : null;
+  const t = today();
+  const banked = parseInt(c && c.support_paused_total_days, 10) || 0;
+  const active = !!from && from <= t;
+  const scheduled = !!from && from > t;
+  const currentDays = active ? Math.max(0, daysBetween(from, t)) : 0;
+  const log = c && Array.isArray(c.support_pause_log) ? c.support_pause_log : [];
+  return {
+    from, active, scheduled, currentDays, banked, log,
+    totalPaused: banked + currentDays,
+    reason: (c && c.support_paused_reason) || "",
+  };
+};
+
+// Day X of Y, days left, % and the end date, with pauses taken out. While a pause is running
+// "elapsed" doesn't move (so the bar stays put) and the end date slides out a day at a time.
+const supportProgress = (c) => {
+  const start = c && c.support_start_date ? String(c.support_start_date).slice(0, 10) : null;
+  const total = (c && c.support_days) || DEFAULT_SUPPORT_DAYS;
+  const pause = supportPauseState(c);
+  const elapsed = start ? Math.max(0, daysBetween(start, today()) - pause.totalPaused) : 0;
+  const left = total - elapsed;
+  const pct = Math.min(100, Math.round((elapsed / total) * 100));
+  const endDate = start ? offsetDate(start, total + pause.totalPaused) : null;
+  return { start, total, elapsed, left, pct, pause, endDate };
+};
+
 // ── TIME WHEEL PICKER ─────────────────────────────────────────────────────
 // Scroll-wheel style picker: Hour | Minute | AM/PM
 // Output: clean HH:MM 24hr string — identical format to previous dropdown
@@ -1648,17 +1693,14 @@ const TESTIMONIAL_STATUSES = [
 ];
 
 function ClientCard({ client, onClick, onRefresh, unreadNotes = 0 }) {
-  const start = client.support_start_date;
-  const daysElapsed = start ? daysBetween(start, today()) : 0;
-  const total = client.support_days || DEFAULT_SUPPORT_DAYS;
-  const pct = Math.min(100, Math.round((daysElapsed / total) * 100));
-  const daysLeft = total - daysElapsed;
-  const ending = daysLeft <= 5 && client.status === "active";
+  const { elapsed: daysElapsed, total, pct, left: daysLeft, pause, endDate } = supportProgress(client);
+  const paused = pause.active && client.status === "active";
+  const ending = daysLeft <= 5 && client.status === "active" && !paused;
   const contactEvery = client.contact_every_days || DEFAULT_CONTACT_EVERY;
   const daysSinceContact = client.last_contact_date
     ? daysBetween(client.last_contact_date, today())
     : daysElapsed;
-  const contactDue = daysSinceContact >= contactEvery && client.status === "active";
+  const contactDue = daysSinceContact >= contactEvery && client.status === "active" && !paused;
 
   const pkg = client.package && PACKAGES[client.package] ? PACKAGES[client.package] : null;
   const testimonialStatus = TESTIMONIAL_STATUSES.find(s => s.key === client.testimonial_status);
@@ -1698,6 +1740,16 @@ function ClientCard({ client, onClick, onRefresh, unreadNotes = 0 }) {
                 +{client.extension_weeks}wk
               </span>
             )}
+            {paused && (
+              <span title="Support is paused: the progress bar is on hold and the end date moves out by the days paused" style={gStyle.tag(C.terracottaDark, C.goldLight)}>
+                ⏸ Support paused · {pause.currentDays === 0 ? "today" : dayWord(pause.currentDays)}
+              </span>
+            )}
+            {pause.scheduled && client.status === "active" && (
+              <span title="A pause is scheduled for this client" style={gStyle.tag(C.terracottaDark, C.goldLight)}>
+                ⏸ Pause from {fmtYmd(pause.from, false)}
+              </span>
+            )}
             {unreadNotes > 0 && (
               <span title="New notes from this client" style={gStyle.tag(C.white, C.terracotta)}>
                 🔔 {unreadNotes} new note{unreadNotes === 1 ? "" : "s"}
@@ -1722,11 +1774,16 @@ function ClientCard({ client, onClick, onRefresh, unreadNotes = 0 }) {
         <>
           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: C.muted, marginBottom: 4 }}>
             <span>Day {daysElapsed} of {total}</span>
-            <span>{daysLeft} days remaining</span>
+            <span>{paused ? "Progress on hold · " : ""}{daysLeft} days remaining</span>
           </div>
           <div style={{ height: 6, background: C.terracottaLight, borderRadius: 3, overflow: "hidden", marginBottom: 10 }}>
-            <div style={{ height: "100%", width: `${pct}%`, background: ending ? C.danger : C.terracotta, borderRadius: 3, transition: "width 0.3s" }} />
+            <div style={{ height: "100%", width: `${pct}%`, background: paused ? C.gold : ending ? C.danger : C.terracotta, borderRadius: 3, transition: "width 0.3s" }} />
           </div>
+          {endDate && pause.totalPaused > 0 && (
+            <div style={{ fontSize: 11, color: C.muted, marginBottom: 10 }}>
+              Ends {fmtYmd(endDate)} (+{dayWord(pause.totalPaused)} paused)
+            </div>
+          )}
         </>
       )}
 
@@ -1829,11 +1886,9 @@ function ClientDetail({ client, onBack, onRefresh }) {
 }
 
 function ClientOverview({ client, onRefresh }) {
-  const start = client.support_start_date;
-  const daysElapsed = start ? daysBetween(start, today()) : 0;
-  const total = client.support_days || DEFAULT_SUPPORT_DAYS;
-  const daysLeft = total - daysElapsed;
-  const pct = Math.min(100, Math.round((daysElapsed / total) * 100));
+  const { elapsed: daysElapsed, total, pct, left: daysLeft, pause, endDate } = supportProgress(client);
+  const paused = pause.active && client.status === "active";
+  const canPause = client.package === "foundations" || client.package === "gentle_start" || !!pause.from;
   const contactEvery = client.contact_every_days || DEFAULT_CONTACT_EVERY;
   const daysSinceContact = client.last_contact_date
     ? daysBetween(client.last_contact_date, today()) : daysElapsed;
@@ -1857,6 +1912,11 @@ function ClientOverview({ client, onRefresh }) {
 
   const reopenClient = async () => {
     await supabase.from("clients").update({ status: "active", support_start_date: today() }).eq("id", client.id);
+    // a fresh support period starts with a clean slate (the pause history log is kept). Separate
+    // update so reopening still works before the pause columns exist.
+    if (client.support_paused_from || client.support_paused_total_days) {
+      await supabase.from("clients").update({ support_paused_from: null, support_paused_reason: null, support_paused_total_days: 0 }).eq("id", client.id);
+    }
     onRefresh();
   };
 
@@ -1867,6 +1927,7 @@ function ClientOverview({ client, onRefresh }) {
         {[
           { label: "Day", value: `${daysElapsed} of ${total}` },
           { label: "Days left", value: daysLeft },
+          ...(pause.totalPaused > 0 || pause.active ? [{ label: "Days paused", value: pause.totalPaused }] : []),
           { label: "Progress", value: `${pct}%` },
           { label: "Contact every", value: `${contactEvery}d` },
           { label: "Since last contact", value: `${daysSinceContact}d` },
@@ -1884,16 +1945,23 @@ function ClientOverview({ client, onRefresh }) {
           <span>{pct}%</span>
         </div>
         <div style={{ height: 8, background: C.terracottaLight, borderRadius: 4 }}>
-          <div style={{ height: "100%", width: `${pct}%`, background: daysLeft <= 5 ? C.danger : C.terracotta, borderRadius: 4 }} />
+          <div style={{ height: "100%", width: `${pct}%`, background: paused ? C.gold : daysLeft <= 5 ? C.danger : C.terracotta, borderRadius: 4 }} />
         </div>
+        {endDate && client.status === "active" && (
+          <div style={{ fontSize: 12, color: C.muted, marginTop: 6 }}>
+            Support ends {fmtYmd(endDate)}{pause.totalPaused > 0 ? ` (+${dayWord(pause.totalPaused)} paused)` : ""}
+          </div>
+        )}
       </div>
 
-      {daysSinceContact >= contactEvery && (
+      {client.status === "active" && canPause && <SupportPausePanel client={client} onRefresh={onRefresh} />}
+
+      {!paused && daysSinceContact >= contactEvery && (
         <div style={{ background: C.warningLight, borderRadius: 8, padding: "10px 14px", marginBottom: 16, fontSize: 13, color: C.terracottaDark }}>
           ⏰ Contact is due — last contact was {daysSinceContact} days ago.
         </div>
       )}
-      {daysLeft <= 5 && client.status === "active" && (
+      {!paused && daysLeft <= 5 && client.status === "active" && (
         <div style={{ background: C.dangerLight, borderRadius: 8, padding: "10px 14px", marginBottom: 16, fontSize: 13, color: C.danger }}>
           ⚠️ Support period ending in {daysLeft} day{daysLeft !== 1 ? "s" : ""}.
         </div>
@@ -1916,6 +1984,165 @@ function ClientOverview({ client, onRefresh }) {
             ? "🔓 Support is closed on your side. This client keeps their app login for life."
             : "Closed before lifetime access was introduced, so this client can no longer log in. Reopening makes them active again."}
       </p>
+    </div>
+  );
+}
+
+// ── SUPPORT PAUSE PANEL (coach side, Support Period card) ────────────────────
+function SupportPausePanel({ client, onRefresh }) {
+  const pause = supportPauseState(client);
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState("now"); // "now" | "date"
+  const [fromDate, setFromDate] = useState(today());
+  const [reason, setReason] = useState(pause.reason);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { setReason(pause.reason); }, [client.id, client.support_paused_from]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const flash = (t, ms = 2500) => { setMsg(t); setTimeout(() => setMsg(""), ms); };
+  const needSql = "Couldn't save. Run the support-pause SQL in Supabase first.";
+  const paused = pause.active || pause.scheduled;
+  const reasonChanged = reason !== pause.reason;
+  const minDate = client.support_start_date ? String(client.support_start_date).slice(0, 10) : undefined;
+
+  const startPause = async () => {
+    const from = mode === "now" ? today() : fromDate;
+    if (!from) return;
+    setBusy(true);
+    const { error } = await supabase.from("clients").update({
+      support_paused_from: from,
+      support_paused_reason: reason.trim() || null,
+    }).eq("id", client.id);
+    setBusy(false);
+    if (error) { flash(needSql, 7000); return; }
+    setOpen(false);
+    onRefresh();
+  };
+
+  const saveReason = async () => {
+    setBusy(true);
+    const { error } = await supabase.from("clients").update({ support_paused_reason: reason.trim() || null }).eq("id", client.id);
+    setBusy(false);
+    if (error) { flash(needSql, 7000); return; }
+    flash("Note saved");
+    onRefresh();
+  };
+
+  const resume = async () => {
+    setBusy(true);
+    let patch;
+    if (pause.active) {
+      // bank the finished pause so the days paused keep counting after support resumes
+      const entry = { from: pause.from, to: today(), days: pause.currentDays, reason: reason.trim() || null };
+      patch = {
+        support_paused_from: null,
+        support_paused_reason: null,
+        support_paused_total_days: pause.banked + pause.currentDays,
+        support_pause_log: [...pause.log, entry],
+      };
+    } else {
+      patch = { support_paused_from: null, support_paused_reason: null }; // scheduled pause cancelled before it started
+    }
+    const { error } = await supabase.from("clients").update(patch).eq("id", client.id);
+    setBusy(false);
+    if (error) { flash(needSql, 7000); return; }
+    setOpen(false);
+    onRefresh();
+  };
+
+  const noteBox = (
+    <div style={{ marginTop: 10 }}>
+      <label style={gStyle.label}>Reason for pausing (only you can see this)</label>
+      <textarea
+        style={{ ...gStyle.input, minHeight: 64, resize: "vertical" }}
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+        placeholder="e.g. family away for two weeks, unwell, travelling…"
+      />
+    </div>
+  );
+
+  return (
+    <div style={{ background: C.cream, border: `1px solid ${C.border}`, borderRadius: 12, padding: 14, marginBottom: 16 }}>
+      {!paused && !open && (
+        <>
+          <button type="button" style={{ ...gStyle.btnSecondary, width: "100%" }} onClick={() => setOpen(true)}>⏸ Support paused</button>
+          <p style={{ fontSize: 12, color: C.muted, margin: "8px 0 0", lineHeight: 1.5 }}>
+            Pauses the progress bar and counts the days paused. Their end date moves out by the same number of days.
+          </p>
+        </>
+      )}
+
+      {!paused && open && (
+        <div>
+          <div style={{ fontWeight: 700, fontSize: 14, color: C.terracottaDark, marginBottom: 10 }}>Pause support</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            {[{ key: "now", label: "From now" }, { key: "date", label: "From a date" }].map((o) => (
+              <button key={o.key} type="button" onClick={() => setMode(o.key)} style={{
+                padding: "8px 14px", borderRadius: 8, border: "none", cursor: "pointer",
+                fontFamily: font.body, fontSize: 13, fontWeight: 600,
+                background: mode === o.key ? C.terracotta : C.terracottaLight,
+                color: mode === o.key ? C.white : C.terracottaDark,
+              }}>{o.label}</button>
+            ))}
+          </div>
+          {mode === "date" && (
+            <div>
+              <input type="date" style={{ ...gStyle.input, maxWidth: 220 }} value={fromDate} min={minDate} onChange={(e) => setFromDate(e.target.value)} />
+              <p style={{ fontSize: 12, color: C.muted, margin: "6px 0 0", lineHeight: 1.5 }}>
+                A future date schedules the pause (no days are counted until it starts). A past date backdates it.
+              </p>
+            </div>
+          )}
+          {noteBox}
+          <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+            <button type="button" style={{ ...gStyle.btnPrimary, flex: 1, opacity: busy ? 0.6 : 1 }} disabled={busy || (mode === "date" && !fromDate)} onClick={startPause}>
+              {busy ? "Saving…" : "Pause support"}
+            </button>
+            <button type="button" style={gStyle.btnSecondary} onClick={() => setOpen(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+
+      {paused && (
+        <div>
+          <div style={{ background: C.goldLight, borderRadius: 8, padding: "10px 14px", fontSize: 13, color: C.dark, lineHeight: 1.6 }}>
+            {pause.active ? (
+              <>
+                <strong style={{ color: C.terracottaDark }}>⏸ Support paused since {fmtYmd(pause.from)}</strong>
+                <div>{pause.currentDays === 0 ? "Paused today" : `Paused for ${dayWord(pause.currentDays)}`}{pause.banked > 0 ? ` (${dayWord(pause.totalPaused)} paused in total)` : ""}. Their progress bar is on hold and their end date is moving out.</div>
+              </>
+            ) : (
+              <>
+                <strong style={{ color: C.terracottaDark }}>⏸ Pause scheduled from {fmtYmd(pause.from)}</strong>
+                <div>Nothing changes for them until then.</div>
+              </>
+            )}
+          </div>
+          {noteBox}
+          <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap", alignItems: "center" }}>
+            <button type="button" style={{ ...gStyle.btnGold, flex: 1, opacity: busy ? 0.6 : 1 }} disabled={busy} onClick={resume}>
+              {pause.active ? "▶ Resume support" : "Cancel scheduled pause"}
+            </button>
+            {reasonChanged && (
+              <button type="button" style={gStyle.btnSecondary} disabled={busy} onClick={saveReason}>Save note</button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {msg && <p style={{ fontSize: 12, color: msg.startsWith("Couldn't") ? C.danger : C.success, margin: "10px 0 0", lineHeight: 1.5 }}>{msg}</p>}
+
+      {pause.log.length > 0 && (
+        <div style={{ marginTop: 12, paddingTop: 10, borderTop: `1px solid ${C.border}` }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: C.muted, textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 4 }}>Past pauses</div>
+          {pause.log.slice().reverse().map((e, i) => (
+            <div key={i} style={{ fontSize: 12, color: C.mid, lineHeight: 1.6 }}>
+              {fmtYmd(e.from, false)} – {fmtYmd(e.to, false)} · {dayWord(e.days || 0)}{e.reason ? ` · ${e.reason}` : ""}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -2136,6 +2363,7 @@ function ClientSettings({ client, onRefresh, onDelete }) {
                 : <>
                     {textInfo.firstShareAt && <>Sleep plan first shared {fmt(new Date(textInfo.firstShareAt))}. {defaultEnd && <>Default end: {fmt(defaultEnd)}. </>}</>}
                     {textUntil && effective && <>Set to end {fmt(effective)}. </>}
+                    {textSupportPausedDays({ ...textInfo, override: textUntil || null }) > 0 && <>Includes {dayWord(textSupportPausedDays({ ...textInfo, override: textUntil || null }))} added for support pauses. </>}
                     <strong>{open ? "💬 Message button is showing" : "💬 Message button is hidden (email only)"}</strong>
                     {effective && open ? ` until the end of ${fmt(effective)}.` : "."}
                   </>}
@@ -3350,11 +3578,12 @@ function YourPackageTab({ clientPackage, clientId, defaultName }) {
 
   const pkg = clientPackage.package && PACKAGES[clientPackage.package] ? PACKAGES[clientPackage.package] : null;
   const extensionWeeks = clientPackage.extension_weeks || 0;
-  const start = clientPackage.support_start_date;
-  const total = clientPackage.support_days || DEFAULT_SUPPORT_DAYS;
-  const daysElapsed = start ? Math.max(0, daysBetween(start, today())) : 0;
-  const daysLeft = Math.max(0, total - daysElapsed);
-  const pct = Math.min(100, Math.round((daysElapsed / total) * 100));
+  const prog = supportProgress(clientPackage);
+  const total = prog.total;
+  const daysElapsed = prog.elapsed;
+  const daysLeft = Math.max(0, prog.left);
+  const pct = prog.pct;
+  const pause = prog.pause;
 
   if (!pkg) {
     return (
@@ -3388,8 +3617,22 @@ function YourPackageTab({ clientPackage, clientId, defaultName }) {
         <span>{daysLeft} day{daysLeft !== 1 ? "s" : ""} of support remaining</span>
       </div>
       <div style={{ height: 8, background: C.terracottaLight, borderRadius: 4, overflow: "hidden", marginBottom: 20 }}>
-        <div style={{ height: "100%", width: `${pct}%`, background: C.terracotta, borderRadius: 4, transition: "width 0.3s" }} />
+        <div style={{ height: "100%", width: `${pct}%`, background: pause.active ? C.gold : C.terracotta, borderRadius: 4, transition: "width 0.3s" }} />
       </div>
+
+      {pause.active && (
+        <div style={{ background: C.goldLight, borderRadius: 8, padding: "12px 14px", marginBottom: 12, fontSize: 13, color: C.dark, lineHeight: 1.6 }}>
+          <div style={{ fontWeight: 700, color: C.terracottaDark }}>
+            ⏸ Support is paused · {pause.currentDays === 0 ? "started today" : `paused for ${dayWord(pause.currentDays)}`}
+          </div>
+          <div>You can still use the app as usual – only support from Chloé is paused. Your days of support are on hold and will be added back on to the end of your package.</div>
+        </div>
+      )}
+      {!pause.active && pause.totalPaused > 0 && (
+        <p style={{ fontSize: 12, color: C.muted, margin: "0 0 12px", lineHeight: 1.5 }}>
+          Your support was paused for {dayWord(pause.totalPaused)}, so those days have been added to the end of your package.
+        </p>
+      )}
 
       {extensionWeeks > 0 && (
         <p style={{ fontSize: 13, color: C.dark, background: C.goldLight, borderRadius: 8, padding: "10px 14px", margin: 0 }}>
@@ -3432,7 +3675,14 @@ function ClientApp({ session, onLogout }) {
     // Load package info
     supabase.from("clients").select("package, extension_weeks, calls_total, calls_used, consult_booked, is_app_tester, support_days, support_start_date, status")
       .eq("id", session.clientId).maybeSingle()
-      .then(({ data }) => { if (data) setClientPackage(data); });
+      .then(async ({ data }) => {
+        if (!data) return;
+        setClientPackage(data);
+        // pause details come in their own query so a missing column can never stop the package loading
+        const { data: pz, error: pzErr } = await supabase.from("clients")
+          .select("support_paused_from, support_paused_total_days").eq("id", session.clientId).maybeSingle();
+        if (!pzErr && pz) setClientPackage((prev) => ({ ...(prev || data), ...pz }));
+      });
     // Load diary count
     supabase.from("sleep_diary").select("id", { count: "exact", head: true })
       .eq("client_id", session.clientId)
@@ -4134,11 +4384,49 @@ async function loadTextSupportInfo(clientId) {
   // separate query so a missing column can never affect anything else
   const { data: c, error } = await supabase.from("clients").select("text_support_until").eq("id", clientId).maybeSingle();
   if (!error && c && c.text_support_until) override = String(c.text_support_until).slice(0, 10);
-  return { firstShareAt, override };
+  // support pauses (own query too, same reason). toMs null = still paused, counted up to right now
+  const pauses = [];
+  const { data: pc, error: pe } = await supabase.from("clients").select("support_paused_from, support_pause_log").eq("id", clientId).maybeSingle();
+  if (!pe && pc) {
+    (Array.isArray(pc.support_pause_log) ? pc.support_pause_log : []).forEach((e) => {
+      if (e && e.from && e.to) pauses.push({ fromMs: startOfLocalDay(e.from).getTime(), toMs: startOfLocalDay(e.to).getTime() });
+    });
+    if (pc.support_paused_from) pauses.push({ fromMs: startOfLocalDay(pc.support_paused_from).getTime(), toMs: null });
+  }
+  pauses.sort((a, b) => a.fromMs - b.fromMs);
+  return { firstShareAt, override, pauses };
 }
-const textSupportEnd = (info) => info.override
+// The text-support week is 7 days of ACTIVE support: any pause that overlaps it pushes the end
+// out by the length of that pause (only the part after the plan was first shared counts, and a
+// pause that starts after the week has ended changes nothing). Pauses are walked in date order
+// so a long pause that carries the end further out is counted in full.
+function textEndWithPauses(info, baseMs) {
+  const startMs = info.firstShareAt ? new Date(info.firstShareAt).getTime() : -Infinity;
+  const now = Date.now();
+  let end = baseMs;
+  let addedMs = 0;
+  (info.pauses || []).forEach((p) => {
+    const from = Math.max(p.fromMs, startMs);
+    const to = p.toMs == null ? Math.max(p.fromMs, now) : p.toMs;
+    if (to <= from || from >= end) return;
+    end += to - from;
+    addedMs += to - from;
+  });
+  return { endMs: end, addedDays: Math.round(addedMs / 86400000) };
+}
+const textSupportBase = (info) => info.override
   ? endOfLocalDay(info.override)
   : (info.firstShareAt ? new Date(new Date(info.firstShareAt).getTime() + TEXT_SUPPORT_DAYS * 86400000) : null);
+const textSupportPausedDays = (info) => {
+  const base = textSupportBase(info);
+  return base ? textEndWithPauses(info, base.getTime()).addedDays : 0;
+};
+const textSupportEnd = (info) => {
+  const base = textSupportBase(info);
+  if (!base) return null;
+  const { endMs, addedDays } = textEndWithPauses(info, base.getTime());
+  return info.override ? endOfLocalDay(offsetDate(info.override, addedDays)) : new Date(endMs);
+};
 // Open until the end passes. If the plan hasn't been shared yet there's no end, so it's open.
 const textSupportOpen = (info) => { const end = textSupportEnd(info); return !end || Date.now() <= end.getTime(); };
 
