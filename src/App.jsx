@@ -3649,6 +3649,15 @@ function ClientApp({ session, onLogout }) {
   const [tab, setTab] = useState("diary");
   const [hasIntake, setHasIntake] = useState(null);
   const [clientPackage, setClientPackage] = useState(null);
+  const [pauseSeen, setPauseSeen] = useState(null);
+  const loadPause = useCallback(async () => {
+    const { data: pz, error: pzErr } = await supabase.from("clients")
+      .select("support_paused_from, support_paused_total_days, support_pause_log").eq("id", session.clientId).maybeSingle();
+    if (!pzErr && pz) setClientPackage((prev) => (prev ? { ...prev, ...pz } : prev));
+    const { data: sd, error: sErr } = await supabase.from("clients").select("support_pause_seen").eq("id", session.clientId).maybeSingle();
+    if (!sErr && sd) setPauseSeen(sd.support_pause_seen || "");
+    else setPauseSeen((prev) => (prev === null ? "" : prev)); // column missing: still works, just forgets on reload
+  }, [session.clientId]);
   const [diaryCount, setDiaryCount] = useState(0);
   const [unreadNotes, refreshUnreadNotes] = useUnreadNotes(session.clientId, false);
   const updateAlerts = useClientUpdateAlerts(session.clientId);
@@ -3675,13 +3684,10 @@ function ClientApp({ session, onLogout }) {
     // Load package info
     supabase.from("clients").select("package, extension_weeks, calls_total, calls_used, consult_booked, is_app_tester, support_days, support_start_date, status")
       .eq("id", session.clientId).maybeSingle()
-      .then(async ({ data }) => {
+      .then(({ data }) => {
         if (!data) return;
         setClientPackage(data);
-        // pause details come in their own query so a missing column can never stop the package loading
-        const { data: pz, error: pzErr } = await supabase.from("clients")
-          .select("support_paused_from, support_paused_total_days").eq("id", session.clientId).maybeSingle();
-        if (!pzErr && pz) setClientPackage((prev) => ({ ...(prev || data), ...pz }));
+        loadPause();
       });
     // Load diary count
     supabase.from("sleep_diary").select("id", { count: "exact", head: true })
@@ -3702,10 +3708,37 @@ function ClientApp({ session, onLogout }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
+  // ── Support paused: header button + one-time bell on Your Package ──
+  // Pause details come in their own queries so a missing column can never stop the package loading.
+  // "Seen" is stored on the client's row (a token for THIS pause), so both parents' devices stay in
+  // step and a later pause rings the bell again. null = not loaded yet.
+  const clientPause = clientPackage ? supportPauseState(clientPackage) : null;
+  const pauseOn = !!clientPause && clientPause.active && clientPackage.status === "active";
+  const pauseToken = pauseOn ? `${clientPause.from}|${clientPause.log.length}` : null;
+  const pauseBell = pauseToken && pauseSeen !== null && pauseSeen !== pauseToken ? "Paused" : null;
+  const markPauseSeen = useCallback(async () => {
+    if (!pauseToken) return;
+    setPauseSeen(pauseToken);
+    await supabase.from("clients").update({ support_pause_seen: pauseToken }).eq("id", session.clientId);
+  }, [pauseToken, session.clientId]);
+  // Opening Your Package (or already being on it when a pause starts) = seen
+  useEffect(() => {
+    if (tab === "package" && pauseToken && pauseSeen !== null && pauseSeen !== pauseToken) markPauseSeen();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, pauseToken, pauseSeen]);
+  useEffect(() => { loadPause(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tab]);
+  useEffect(() => {
+    const onVisible = () => { if (!document.hidden) loadPause(); };
+    const id = setInterval(onVisible, 30000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", onVisible); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadPause]);
+
   const tabs = [
     { key: "intake", label: "📃 Questionnaire" },
     { key: "diary", label: "📖 Sleep Diary", badge: unreadNotes },
-    { key: "package", label: "🎁 Your Package" },
+    { key: "package", label: "🎁 Your Package", update: pauseBell },
     { key: "analysis", label: "📊 Analysis" },
     { key: "plan", label: "📋 Sleep Plan", update: updateAlerts.planKind },
     { key: "progress", label: "🎉 Progress" },
@@ -3723,7 +3756,7 @@ function ClientApp({ session, onLogout }) {
     hasIntake && clientPackage?.consult_booked &&
     (hasFoundations || hasExtension) && callsRemaining > 0 &&
     clientPackage?.status === "active"; // support closed → no more booking calls
-  const headerButtonCount = contact.count + (clientPackage?.is_app_tester ? 1 : 0) + (checkinUnlocked ? 1 : 0);
+  const headerButtonCount = contact.count + (pauseOn ? 1 : 0) + (clientPackage?.is_app_tester ? 1 : 0) + (checkinUnlocked ? 1 : 0);
 
   return (
     <div style={{ ...gStyle.app, background: T.cream, color: T.dark }}>
@@ -3763,7 +3796,7 @@ function ClientApp({ session, onLogout }) {
             {tabs.map((t) => (
               <button key={t.key} onClick={() => {
                 // Already on a tab that has an update waiting? Tapping it reloads the latest and clears the bell.
-                if (t.key === tab && t.update) {
+                if (t.key === tab && t.update && t.key !== "package") {
                   setReloadKeys((k) => ({ ...k, [t.key]: (k[t.key] || 0) + 1 }));
                   updateAlerts.markSeen(t.key, true);
                 } else {
@@ -3790,7 +3823,7 @@ function ClientApp({ session, onLogout }) {
           {headerButtonCount > 0 && (
           <div style={{
             display: "grid",
-            gridTemplateColumns: `repeat(${headerButtonCount}, 1fr)`,
+            gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
             gap: 10, width: "100%", padding: "10px 0 12px",
           }}>
             {contact.showMessage && (
@@ -3798,6 +3831,15 @@ function ClientApp({ session, onLogout }) {
             )}
             {contact.showEmail && (
               <div style={{ display: "flex", justifyContent: "center" }}><ContactEmailButton contact={contact} /></div>
+            )}
+            {/* Support paused: gold button so it's obvious without opening Your Package; tap for details */}
+            {pauseOn && (
+              <div style={{ display: "flex", justifyContent: "center" }}>
+                <button type="button" onClick={() => setTab("package")} title="Support from Chloé is paused – tap for details"
+                  style={{ ...contactBtnStyle, background: C.gold, border: "none", cursor: "pointer" }}>
+                  ⏸ Support paused
+                </button>
+              </div>
             )}
             {/* Founding Family feedback button — only visible when is_app_tester is true on this client's record */}
             {clientPackage?.is_app_tester && (
@@ -5016,7 +5058,7 @@ function useClientUpdateAlerts(clientId) {
 function UpdateBell({ kind }) {
   if (!kind) return null;
   return (
-    <span title={kind === "Updated" ? "Chloé has updated this" : "Chloé has shared something new with you"} style={{
+    <span title={kind === "Paused" ? "Your support is paused: open this tab for details" : kind === "Updated" ? "Chloé has updated this" : "Chloé has shared something new with you"} style={{
       display: "inline-flex", alignItems: "center", gap: 3, marginLeft: 6, padding: "1px 7px",
       borderRadius: 10, background: C.terracotta, color: C.white, fontSize: 11, fontWeight: 700,
       lineHeight: 1.5, verticalAlign: "middle",
