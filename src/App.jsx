@@ -4597,7 +4597,7 @@ const withItemIds = (list, prefix) => (list || []).map((x, i) => (x && x.id ? x 
 // Anything this device changed wins; anything it didn't touch is taken from
 // the database, so the other device's entries are never wiped.
 const SYNC_SCALARS = [
-  "wake_time", "bed_time", "notes", "routine_start_time", "into_bed_time",
+  "wake_time", "wake_notes", "bed_time", "notes", "routine_start_time", "into_bed_time",
   "bedtime_how_fell_asleep", "night_wakings_count", "night_wakings_notes",
   "night_wakings_awake_mins", "night_wakings_mode", "daytime_notes",
   "exclude_from_analysis", "total_nap_mins", "night_sleep_mins", "total_sleep_24h",
@@ -4763,7 +4763,7 @@ const nightFigures = (row, nextWakeTime) => {
   return { awake, night, total: (row.total_nap_mins || 0) + (night || 0) };
 };
 const emptyEntry = () => ({
-  wake_time: "", bed_time: "", notes: "",
+  wake_time: "", wake_notes: "", bed_time: "", notes: "",
   routine_start_time: "", into_bed_time: "", asleep_time: "",
   bedtime_how_fell_asleep: "",
   night_wakings_count: "", night_wakings_notes: "", night_wakings_awake_mins: "",
@@ -5687,10 +5687,19 @@ function SleepDiaryViewer({ clientId, isCoach, consultBooked, isDark, themeMode,
       night_sleep_mins: nightSleep,
       total_sleep_24h: total24h,
     };
+    // Morning wake note. Only sent once there's something to save (or the column has already come back
+    // on a loaded row), and if the database doesn't have the column yet the diary still saves without it.
+    if ((rest.wake_notes && String(rest.wake_notes).trim()) || "wake_notes" in rest) {
+      payload.wake_notes = String(rest.wake_notes || "").trim() || null;
+    }
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from("sleep_diary")
       .upsert(payload, { onConflict: "client_id,date" });
+    if (error && /wake_notes/i.test(error.message || "")) {
+      const { wake_notes: _skip, ...withoutWakeNotes } = payload;
+      ({ error } = await supabase.from("sleep_diary").upsert(withoutWakeNotes, { onConflict: "client_id,date" }));
+    }
     if (error) {
       console.error("Diary save error:", error);
       setSaving(false);
@@ -6392,6 +6401,12 @@ function SleepDiaryViewer({ clientId, isCoach, consultBooked, isDark, themeMode,
         <p style={{ fontSize: 11, color: T.muted, marginBottom: 12 }}>Enter times in 24hr format — e.g. 07:00, 13:30, 19:45</p>
         <label style={{ ...gStyle.label, color: T.mid }}>Wake time</label>
         <TimeSelect dark={isDark} value={entry.wake_time} onChange={(v) => update("wake_time", v)} disabled={isCoach} placeholder="Select wake time…" />
+        <div style={{ marginTop: 12 }}>
+          <label style={{ ...gStyle.label, color: T.mid }}>Notes (optional)</label>
+          <SuggestField dark={isDark} value={entry.wake_notes} suggestions={[]} minHeight={64}
+            placeholder="How did they wake? Mood, anything to note…"
+            onChange={(v) => update("wake_notes", v)} disabled={isCoach} />
+        </div>
       </DiarySection>
 
       {/* Naps */}
@@ -6444,7 +6459,7 @@ function SleepDiaryViewer({ clientId, isCoach, consultBooked, isDark, themeMode,
               {!isCoach && (
                 <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
                   <button type="button" onClick={() => updateNap(idx, "start", getCurrentTime())}
-                    style={{ ...gStyle.btnSecondary, flex: 1, padding: "8px 10px", fontSize: 12 }}>
+                    style={{ ...gStyle.btnPrimary, flex: 1, width: "auto", padding: "8px 10px", fontSize: 12 }}>
                     ▶ Start nap now
                   </button>
                   <button type="button" onClick={() => updateNap(idx, "end", getCurrentTime())}
@@ -7649,10 +7664,10 @@ function SleepAnalysis({ client, isCoach }) {
       {/* Daily breakdown table */}
       <div style={{ ...gStyle.card, pageBreakInside: "avoid" }}>
         <h3 style={{ fontFamily: font.display, color: C.dark, margin: "0 0 16px", fontSize: 16 }}>Daily Breakdown</h3>
-        <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+        <div className="sfs-bd-scroll" style={{ overflow: "auto", maxHeight: "70vh", WebkitOverflowScrolling: "touch" }}>
+          <table className="sfs-bd" style={{ width: "100%", fontSize: 13 }}>
             <thead>
-              <tr style={{ borderBottom: `2px solid ${C.border}` }}>
+              <tr>
                 {["Date", "Wake Time", "Bedtime", "Naps", "Nap Sleep", "Night Sleep", "Total 24h", "Avg Wake Window", "Night Wakings", "Day Notes"].map(h => (
                   <th key={h} style={{ padding: "8px 10px", textAlign: "left", color: C.muted, fontWeight: 600, fontSize: 11, textTransform: "uppercase", letterSpacing: "0.05em" }}>{h}</th>
                 ))}
@@ -7689,7 +7704,20 @@ function SleepAnalysis({ client, isCoach }) {
       </div>
 
       <style>{`
+        /* Daily Breakdown: the title row and the Date column stay put while you scroll.
+           (border-collapse: separate, because collapsed borders don't travel with sticky cells) */
+        .sfs-bd { border-collapse: separate; border-spacing: 0; }
+        .sfs-bd th, .sfs-bd td { border-bottom: 1px solid ${C.border}; }
+        .sfs-bd thead th { position: sticky; top: 0; z-index: 2; background: ${C.white}; border-bottom: 2px solid ${C.border}; white-space: nowrap; }
+        .sfs-bd thead th:first-child, .sfs-bd tbody td:first-child {
+          position: sticky; left: 0; background: inherit; white-space: nowrap;
+          box-shadow: 2px 0 4px -2px rgba(0,0,0,0.15);
+        }
+        .sfs-bd tbody td:first-child { z-index: 1; }
+        .sfs-bd thead th:first-child { z-index: 3; background: ${C.white}; }
         @media print {
+          .sfs-bd-scroll { max-height: none !important; overflow: visible !important; }
+          .sfs-bd thead th, .sfs-bd thead th:first-child, .sfs-bd tbody td:first-child { position: static !important; box-shadow: none !important; }
           .no-print { display: none !important; }
           .print-only { display: block !important; }
           body { background: white !important; }
