@@ -3607,9 +3607,9 @@ const FB_PROMPTS = [
   ["difference", "What would you say was the biggest difference working with Signs for Sleep made to your family?"],
 ];
 const FB_CONSENTS = [
-  ["ok_social", "You may share my testimonial on social media, with the details I chose above"],
+  ["ok_social", "You may share my testimonial on social media and/or via email newsletters, with the details I chose above"],
   ["ok_web", "You may share my testimonial on your website, with the details I chose above"],
-  ["ok_case", "You may share an anonymised case study of our journey on social media"],
+  ["ok_case", "You may share an anonymised case study of our journey on social media and/or via email newsletters"],
   ["ok_photo", "You may contact me to send a photo of me and my little one to share next to my name on my testimonial (it can be one where your child's face isn't visible, if you prefer)"],
 ];
 
