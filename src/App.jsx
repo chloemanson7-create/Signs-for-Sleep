@@ -1750,6 +1750,9 @@ function ClientCard({ client, onClick, onRefresh, unreadNotes = 0 }) {
                 ⏸ Pause from {fmtYmd(pause.from, false)}
               </span>
             )}
+            {client.feedback_response && !client.feedback_response.declined && (
+              <span style={gStyle.tag(C.white, C.gold)}>💬 Feedback in</span>
+            )}
             {unreadNotes > 0 && (
               <span title="New notes from this client" style={gStyle.tag(C.white, C.terracotta)}>
                 🔔 {unreadNotes} new note{unreadNotes === 1 ? "" : "s"}
@@ -2504,6 +2507,8 @@ function ClientSettings({ client, onRefresh, onDelete }) {
           {saving ? "Saving…" : "Save Changes"}
         </button>
       </div>
+
+      <CoachFeedbackPanel client={client} />
 
       {/* Testimonial & Feedback */}
       <div style={gStyle.card}>
@@ -3571,6 +3576,205 @@ function ClientExportPanel({ clients, senseChecks, onClose, onOpenSettings }) {
 }
 
 // ── YOUR PACKAGE (client-facing, no pricing shown) ──────────────────────────
+// ── END-OF-SUPPORT FEEDBACK ──────────────────────────────────────────────────
+const GOOGLE_REVIEW_URL = "https://g.page/r/CTu6rbx_rGTZEBM/review";
+
+function copyText(t) {
+  navigator.clipboard?.writeText(t).then(() => alert("Copied 🧡"), () => alert("Please select the text and copy it."));
+}
+
+function Stars({ value = 0, onChange, label }) {
+  return (
+    <div role="group" aria-label={label}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <button key={n} type="button" aria-label={`${n} star${n > 1 ? "s" : ""}`} aria-pressed={value === n}
+          onClick={() => onChange(n)} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 30, padding: "0 3px", color: n <= value ? C.gold : C.muted }}>
+          {n <= value ? "★" : "☆"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const FB_QUESTIONS = [
+  ["worked", "What worked well for your family?"],
+  ["support_comment", "How did you find my support?", "support_stars"],
+  ["app_comment", "How did you find the app?", "app_stars"],
+  ["app_improve", "Is there anything that could improve the app?"],
+  ["future", "Is there anything you think I could improve or do differently to make the experience even better for future families?"],
+];
+const FB_PROMPTS = [
+  ["recommend", "If you were recommending Signs for Sleep to another parent, what would you tell them?"],
+  ["difference", "What would you say was the biggest difference working with Signs for Sleep made to your family?"],
+];
+const FB_CONSENTS = [
+  ["ok_social", "You may share my testimonial on social media, with the details I chose above"],
+  ["ok_web", "You may share my testimonial on your website, with the details I chose above"],
+  ["ok_case", "You may share an anonymised case study of our journey on social media"],
+];
+
+function feedbackByline(f, clientName) {
+  const first = (clientName || "").trim().split(/\s+/)[0] || "";
+  const initials = (clientName || "").trim().split(/\s+/).map((w) => w[0]?.toUpperCase()).join(".");
+  const who = f.name_style === "first" ? first : f.name_style === "initials" ? initials : "Anonymous";
+  const kid = (f.child_name || "").trim();
+  const child = !kid || f.child_style === "little" ? "my little one" : f.child_style === "initial" ? `Baby ${kid[0].toUpperCase()}` : kid;
+  return `${who}, parent of ${child}${f.age ? ` (${f.age})` : ""}${f.city ? `, ${f.city}` : ""}`;
+}
+
+function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
+  const draftKey = `sfs-feedback-${clientId}`;
+  const [f, setF] = useState(() => {
+    try { const d = JSON.parse(localStorage.getItem(draftKey)); if (d) return d; } catch (e) {}
+    return { name_style: "first", child_style: "initial" };
+  });
+  const [busy, setBusy] = useState(false);
+  const [copy, setCopy] = useState(null);
+  const set = (k, v) => setF((p) => {
+    const next = { ...p, [k]: v };
+    try { localStorage.setItem(draftKey, JSON.stringify(next)); } catch (e) {}
+    return next;
+  });
+  const testimonial = f.testimonial ?? [f.recommend, f.difference].filter(Boolean).join("\n\n");
+  const heading = { fontFamily: font.display, color: C.terracotta, margin: "20px 0 10px", fontSize: 18 };
+  const area = { ...gStyle.input, width: "100%", minHeight: 70, boxSizing: "border-box", marginBottom: 14, resize: "vertical" };
+  const small = { fontSize: 13, color: C.muted, lineHeight: 1.6 };
+
+  const send = async (payload) => {
+    setBusy(true);
+    // only writes if nobody has answered yet, so two parents can't overwrite each other
+    const { data, error } = await supabase.from("clients")
+      .update({ feedback_response: { ...payload, at: new Date().toISOString() } })
+      .eq("id", clientId).is("feedback_response", null).select("id");
+    setBusy(false);
+    if (error) return alert("Sorry, that didn't send. Your answers are still here, so please try again.");
+    if (!data?.length) alert("A response has already been sent from this login.");
+    try { localStorage.removeItem(draftKey); } catch (e) {}
+    onDone();
+  };
+
+  if (response?.declined) return null;
+  if (response) {
+    const text = copy ?? response.testimonial ?? "";
+    return (
+      <div style={gStyle.card}>
+        <h3 style={{ ...heading, marginTop: 0 }}>Thank you so much 🧡</h3>
+        <p style={small}>As a small business, word of mouth and Google reviews help so much, so that other parents looking for a gentle, holistic approach can find the support they need. Whatever your experience, I'd love for you to share it.</p>
+        {response.testimonial && (<>
+          <label style={gStyle.label}>Here's what you wrote, ready to copy, paste and edit</label>
+          <textarea style={area} value={text} onChange={(e) => setCopy(e.target.value)} />
+          <button type="button" style={{ ...gStyle.btnSecondary, marginRight: 8 }} onClick={() => copyText(text)}>Copy</button>
+        </>)}
+        <a href={GOOGLE_REVIEW_URL} target="_blank" rel="noopener noreferrer" style={{ ...contactBtnStyle, background: C.terracotta, display: "inline-block" }}>Leave a Google review</a>
+        <h3 style={heading}>Know a family who could use some support?</h3>
+        <p style={small}>If you refer a family who books a support package, you'll receive a $50 voucher towards any of my support services as a thank you. Just ask them to mention your name when they book. This is separate from your feedback, and you don't need to leave a review to receive it.</p>
+      </div>
+    );
+  }
+
+  const choice = (key, options) => (
+    <select style={{ ...gStyle.input, width: "100%", marginBottom: 10 }} value={f[key]} onChange={(e) => set(key, e.target.value)}>
+      {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+    </select>
+  );
+
+  return (
+    <div style={gStyle.card}>
+      <h3 style={{ ...heading, marginTop: 0 }}>🔔 Your feedback 🧡</h3>
+      <p style={small}>Thank you for letting me support your family. This takes about 5 minutes, and only the overall star rating is required.</p>
+      <label style={gStyle.label}>Overall, how would you rate your experience?</label>
+      <Stars label="Overall rating" value={f.overall} onChange={(n) => set("overall", n)} />
+      {FB_QUESTIONS.map(([k, q, stars]) => (
+        <div key={k}>
+          <label style={gStyle.label}>{q}</label>
+          {stars && <Stars label={q} value={f[stars]} onChange={(n) => set(stars, n)} />}
+          <textarea style={area} aria-label={q} value={f[k] || ""} onChange={(e) => set(k, e.target.value)} />
+        </div>
+      ))}
+      <h3 style={heading}>Your testimonial (optional)</h3>
+      {FB_PROMPTS.map(([k, q]) => (
+        <div key={k}>
+          <label style={gStyle.label}>{q}</label>
+          <textarea style={area} value={f[k] || ""} onChange={(e) => set(k, e.target.value)} />
+        </div>
+      ))}
+      <label style={gStyle.label}>Your testimonial (edit however you like)</label>
+      <textarea style={area} value={testimonial} onChange={(e) => set("testimonial", e.target.value)} />
+      <label style={gStyle.label}>Your name</label>
+      {choice("name_style", [["first", "First name"], ["initials", "Initials"], ["anon", "Anonymous"]])}
+      <label style={gStyle.label}>Your child's first name</label>
+      <input style={{ ...gStyle.input, width: "100%", boxSizing: "border-box", marginBottom: 8 }} value={f.child_name || ""} onChange={(e) => set("child_name", e.target.value)} />
+      {choice("child_style", [["initial", "Show initial only (e.g. Baby E)"], ["name", "Show first name"], ["little", "Say “my little one”"]])}
+      {[["age", "Their age during support (e.g. 9 months)"], ["city", "Your city (optional)"]].map(([k, l]) => (
+        <div key={k}>
+          <label style={gStyle.label}>{l}</label>
+          <input style={{ ...gStyle.input, width: "100%", boxSizing: "border-box", marginBottom: 10 }} value={f[k] || ""} onChange={(e) => set(k, e.target.value)} />
+        </div>
+      ))}
+      {testimonial && <p style={{ ...small, fontStyle: "italic" }}>“{testimonial}” {feedbackByline(f, clientName)} 🧡</p>}
+      <h3 style={heading}>Sharing permissions (all optional)</h3>
+      {FB_CONSENTS.map(([k, l]) => (
+        <label key={k} style={{ display: "flex", gap: 8, fontSize: 13, marginBottom: 8 }}>
+          <input type="checkbox" checked={!!f[k]} onChange={(e) => set(k, e.target.checked)} /> {l}
+        </label>
+      ))}
+      <p style={small}>Saying no won't affect anything, and you can change your mind at any time by messaging me.</p>
+      <button type="button" disabled={busy || !f.overall} style={{ ...gStyle.btnPrimary, width: "100%", opacity: f.overall ? 1 : 0.5 }}
+        onClick={() => send({ ...f, testimonial, byline: feedbackByline(f, clientName) })}>
+        {busy ? "Sending…" : f.overall ? "Send my feedback" : "Choose a star rating to send"}
+      </button>
+      <button type="button" disabled={busy} style={{ ...gStyle.btnSecondary, width: "100%", marginTop: 8 }}
+        onClick={() => { if (window.confirm("Skip giving feedback? This form will be removed.")) send({ declined: true }); }}>
+        I'd rather not give feedback
+      </button>
+    </div>
+  );
+}
+
+// Coach side: switch the form on for a client and read what comes back
+function CoachFeedbackPanel({ client }) {
+  const [row, setRow] = useState(null);
+  const [err, setErr] = useState(false);
+  const load = useCallback(async () => {
+    const { data, error } = await supabase.from("clients").select("feedback_requested, feedback_response").eq("id", client.id).maybeSingle();
+    setErr(!!error); setRow(data);
+  }, [client.id]);
+  useEffect(() => { load(); }, [load]);
+  const update = async (patch) => {
+    const { error } = await supabase.from("clients").update(patch).eq("id", client.id);
+    if (error) alert("Couldn't save: " + error.message);
+    load();
+  };
+  const r = row?.feedback_response;
+  const status = r ? (r.declined ? "Declined" : "Submitted") : row?.feedback_requested ? "Requested, waiting for a reply" : "Not requested";
+  const line = (q, a, stars) => (a || stars) ? (
+    <p key={q} style={{ fontSize: 13, whiteSpace: "pre-wrap", margin: "0 0 10px" }}><strong>{q}</strong><br />{stars ? "★".repeat(stars) + " " : ""}{a}</p>
+  ) : null;
+  return (
+    <div style={gStyle.card}>
+      <h3 style={{ fontFamily: font.display, color: C.terracotta, margin: "0 0 12px" }}>End-of-support feedback</h3>
+      {err ? <p style={{ fontSize: 13, color: C.danger }}>Couldn't load. Check that feedback.sql has been run.</p> : (<>
+        <label style={{ display: "flex", gap: 8, fontSize: 14, marginBottom: 8 }}>
+          <input type="checkbox" checked={!!row?.feedback_requested} onChange={(e) => update({ feedback_requested: e.target.checked })} />
+          Show the feedback form to this client
+        </label>
+        <p style={{ fontSize: 13, color: C.muted }}>Status: {status}</p>
+        {r && !r.declined && (<>
+          {line("Overall", "", r.overall)}
+          {FB_QUESTIONS.map(([k, q, s]) => line(q, r[k], s && r[s]))}
+          {FB_PROMPTS.map(([k, q]) => line(q, r[k]))}
+          {line("Testimonial", r.testimonial)}
+          {line("Show as", r.byline)}
+          {FB_CONSENTS.map(([k, l]) => <p key={k} style={{ fontSize: 13, margin: "0 0 4px" }}>{r[k] ? "✅" : "❌"} {l}</p>)}
+          {r.testimonial && <button type="button" style={gStyle.btnSecondary} onClick={() => copyText(`“${r.testimonial}” ${r.byline}`)}>Copy testimonial</button>}
+        </>)}
+        {r && <button type="button" style={{ ...gStyle.btnSecondary, marginTop: 8 }}
+          onClick={() => { if (window.confirm("Clear this response and ask again? The current answers will be deleted.")) update({ feedback_response: null, feedback_requested: true }); }}>Clear and ask again</button>}
+      </>)}
+    </div>
+  );
+}
+
 function YourPackageTab({ clientPackage, clientId, defaultName }) {
   if (!clientPackage) {
     return <div style={gStyle.card}>Loading your package details…</div>;
@@ -3660,6 +3864,13 @@ function ClientApp({ session, onLogout }) {
   }, [session.clientId]);
   const [diaryCount, setDiaryCount] = useState(0);
   const [unreadNotes, refreshUnreadNotes] = useUnreadNotes(session.clientId, false);
+  // Feedback form: its own query so a missing column can't stop the package loading
+  const [fb, setFb] = useState(null);
+  const loadFeedback = useCallback(async () => {
+    const { data, error } = await supabase.from("clients").select("feedback_requested, feedback_response").eq("id", session.clientId).maybeSingle();
+    if (!error && data) setFb(data);
+  }, [session.clientId]);
+  const feedbackPending = !!fb?.feedback_requested && !fb.feedback_response;
   const updateAlerts = useClientUpdateAlerts(session.clientId);
   const contact = useCoachContact(session.clientId, clientPackage, session.clientName);
   // Bumping a key remounts the Sleep Plan / Toolbox so a client already on the tab can pull in a fresh version
@@ -3726,6 +3937,7 @@ function ClientApp({ session, onLogout }) {
     if (tab === "package" && pauseToken && pauseSeen !== null && pauseSeen !== pauseToken) markPauseSeen();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, pauseToken, pauseSeen]);
+  useEffect(() => { loadFeedback(); }, [tab, loadFeedback]);
   useEffect(() => { loadPause(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [tab]);
   useEffect(() => {
     const onVisible = () => { if (!document.hidden) loadPause(); };
@@ -3738,7 +3950,7 @@ function ClientApp({ session, onLogout }) {
   const tabs = [
     { key: "intake", label: "📃 Questionnaire" },
     { key: "diary", label: "📖 Sleep Diary", badge: unreadNotes },
-    { key: "package", label: "🎁 Your Package", update: pauseBell },
+    { key: "package", label: "🎁 Your Package", update: pauseBell || (feedbackPending ? "Feedback" : null) },
     { key: "analysis", label: "📊 Analysis" },
     { key: "plan", label: "📋 Sleep Plan", update: updateAlerts.planKind },
     { key: "progress", label: "🎉 Progress" },
@@ -3912,6 +4124,7 @@ function ClientApp({ session, onLogout }) {
           </>
         )}
         {tab === "package" && <YourPackageTab clientPackage={clientPackage} clientId={session.clientId} defaultName={session.clientName} />}
+        {tab === "package" && fb?.feedback_requested && <ClientFeedbackCard clientId={session.clientId} clientName={session.clientName} response={fb.feedback_response} onDone={loadFeedback} />}
         {tab === "analysis" && <SleepAnalysis client={{ id: session.clientId, name: session.clientName }} isCoach={false} />}
         {tab === "progress" && <ProgressTab clientId={session.clientId} isCoach={false} />}
         {tab === "plan" && <SleepPlanEditor key={`plan-${reloadKeys.plan}`} clientId={session.clientId} isCoach={false} />}
@@ -5058,7 +5271,7 @@ function useClientUpdateAlerts(clientId) {
 function UpdateBell({ kind }) {
   if (!kind) return null;
   return (
-    <span title={kind === "Paused" ? "Your support is paused: open this tab for details" : kind === "Updated" ? "Chloé has updated this" : "Chloé has shared something new with you"} style={{
+    <span title={kind === "Paused" ? "Your support is paused: open this tab for details" : kind === "Feedback" ? "Chloé would love your feedback" : kind === "Updated" ? "Chloé has updated this" : "Chloé has shared something new with you"} style={{
       display: "inline-flex", alignItems: "center", gap: 3, marginLeft: 6, padding: "1px 7px",
       borderRadius: 10, background: C.terracotta, color: C.white, fontSize: 11, fontWeight: 700,
       lineHeight: 1.5, verticalAlign: "middle",
