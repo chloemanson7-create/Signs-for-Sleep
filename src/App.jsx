@@ -3618,8 +3618,8 @@ function feedbackByline(f, clientName) {
   const initials = (clientName || "").trim().split(/\s+/).map((w) => w[0]?.toUpperCase()).join(".");
   const who = f.name_style === "first" ? first : f.name_style === "initials" ? initials : "Anonymous";
   const kid = (f.child_name || "").trim();
-  const child = !kid || f.child_style === "little" ? "my little one" : f.child_style === "initial" ? `Baby ${kid[0].toUpperCase()}` : kid;
-  return `${who}, parent of ${child}${f.age ? ` (${f.age})` : ""}${f.city ? `, ${f.city}` : ""}`;
+  const child = f.child_style === "other" ? (f.child_other || "").trim() : !kid ? "" : f.child_style === "initial" ? `Baby ${kid[0].toUpperCase()}` : kid;
+  return `${who}, ${child ? `parent of ${child}` : "parent"}${f.age ? ` (${f.age})` : ""}${f.city ? `, ${f.city}` : ""}`;
 }
 
 function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
@@ -3659,7 +3659,7 @@ function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
     return (
       <div style={gStyle.card}>
         <h3 style={{ ...heading, marginTop: 0 }}>Thank you so much 🧡</h3>
-        <p style={small}>As a small business, word of mouth and Google reviews help so much, so that other parents looking for a gentle, holistic approach can find the support they need. Whatever your experience, I'd love for you to share it.</p>
+        <p style={small}>As a small business, word of mouth and Google reviews help so much, so that other parents looking for a gentle, holistic approach can find the support they need.</p>
         {response.testimonial && (<>
           <label style={gStyle.label}>Here's what you wrote, ready to copy, paste and edit</label>
           <textarea style={area} value={text} onChange={(e) => setCopy(e.target.value)} />
@@ -3692,6 +3692,17 @@ function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
         </div>
       ))}
       <h3 style={heading}>Your testimonial (optional)</h3>
+      <div style={{ ...small, background: C.goldLight, color: C.dark, borderRadius: 8, padding: "12px 14px", marginBottom: 14 }}>
+        <strong>Not sure what to write? Here are a few things you could think about:</strong>
+        <ul style={{ margin: "8px 0", paddingLeft: 20 }}>
+          <li>What was sleep like before you reached out?</li>
+          <li>What made you decide to seek support?</li>
+          <li>What was your experience of working together like?</li>
+          <li>What changes have you noticed in your little one's sleep or your family's wellbeing?</li>
+          <li>How do you feel about sleep now compared with before?</li>
+        </ul>
+        Don't worry about making it sound polished or perfect. Just write as though you're telling a friend about your experience!
+      </div>
       {FB_PROMPTS.map(([k, q]) => (
         <div key={k}>
           <label style={gStyle.label}>{q}</label>
@@ -3704,7 +3715,11 @@ function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
       {choice("name_style", [["first", "First name"], ["initials", "Initials"], ["anon", "Anonymous"]])}
       <label style={gStyle.label}>Your child's first name</label>
       <input style={{ ...gStyle.input, width: "100%", boxSizing: "border-box", marginBottom: 8 }} value={f.child_name || ""} onChange={(e) => set("child_name", e.target.value)} />
-      {choice("child_style", [["initial", "Show initial only (e.g. Baby E)"], ["name", "Show first name"], ["little", "Say “my little one”"]])}
+      {choice("child_style", [["initial", "Show initial only (e.g. Baby E)"], ["name", "Show first name"], ["other", "Other (write your own)"]])}
+      {f.child_style === "other" && (
+        <input aria-label="How your child should appear" placeholder="How would you like your child to appear?"
+          style={{ ...gStyle.input, width: "100%", boxSizing: "border-box", marginBottom: 10 }} value={f.child_other || ""} onChange={(e) => set("child_other", e.target.value)} />
+      )}
       {[["age", "Their age during support (e.g. 9 months)"], ["city", "Your city (optional)"]].map(([k, l]) => (
         <div key={k}>
           <label style={gStyle.label}>{l}</label>
