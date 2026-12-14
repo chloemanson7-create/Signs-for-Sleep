@@ -3604,13 +3604,13 @@ const FB_QUESTIONS = [
   ["future", "Is there anything you think I could improve or do differently to make the experience even better for future families?"],
 ];
 const FB_PROMPTS = [
-  ["recommend", "If you were recommending Signs for Sleep to another parent, what would you tell them?"],
   ["difference", "What would you say was the biggest difference working with Signs for Sleep made to your family?"],
 ];
 const FB_CONSENTS = [
   ["ok_social", "You may share my testimonial on social media, with the details I chose above"],
   ["ok_web", "You may share my testimonial on your website, with the details I chose above"],
   ["ok_case", "You may share an anonymised case study of our journey on social media"],
+  ["ok_photo", "You may contact me to send a photo of me and my little one to share next to my name on my testimonial (it can be one where my child's face isn't visible, if you prefer)"],
 ];
 
 function feedbackByline(f, clientName) {
@@ -3619,7 +3619,8 @@ function feedbackByline(f, clientName) {
   const who = f.name_style === "first" ? first : f.name_style === "initials" ? initials : "Anonymous";
   const kid = (f.child_name || "").trim();
   const child = f.child_style === "other" ? (f.child_other || "").trim() : !kid ? "" : f.child_style === "initial" ? `Baby ${kid[0].toUpperCase()}` : kid;
-  return `${who}, ${child ? `parent of ${child}` : "parent"}${f.age ? ` (${f.age})` : ""}${f.city ? `, ${f.city}` : ""}`;
+  const title = (f.title === "other" ? (f.title_other || "").trim() : f.title) || "parent";
+  return `${who}, ${child ? `${title} of ${child}` : title}${f.age ? ` (${f.age})` : ""}${f.city ? `, ${f.city}` : ""}`;
 }
 
 function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
@@ -3635,7 +3636,7 @@ function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
     try { localStorage.setItem(draftKey, JSON.stringify(next)); } catch (e) {}
     return next;
   });
-  const testimonial = f.testimonial ?? [f.recommend, f.difference].filter(Boolean).join("\n\n");
+  const testimonial = f.testimonial || "";
   const heading = { fontFamily: font.display, color: C.terracotta, margin: "20px 0 10px", fontSize: 18 };
   const area = { ...gStyle.input, width: "100%", minHeight: 70, boxSizing: "border-box", marginBottom: 14, resize: "vertical" };
   const small = { fontSize: 13, color: C.muted, lineHeight: 1.6 };
@@ -3703,16 +3704,24 @@ function ClientFeedbackCard({ clientId, clientName, response, onDone }) {
         </ul>
         Don't worry about making it sound polished or perfect. Just write as though you're telling a friend about your experience!
       </div>
+      <label style={gStyle.label}>Testimonial</label>
+      <textarea style={{ ...area, minHeight: 130 }} aria-label="Testimonial" value={testimonial} onChange={(e) => set("testimonial", e.target.value)} />
       {FB_PROMPTS.map(([k, q]) => (
         <div key={k}>
           <label style={gStyle.label}>{q}</label>
-          <textarea style={area} value={f[k] || ""} onChange={(e) => set(k, e.target.value)} />
+          <textarea style={area} aria-label={q} value={f[k] || ""} onChange={(e) => set(k, e.target.value)} />
         </div>
       ))}
-      <label style={gStyle.label}>Your testimonial (edit however you like)</label>
-      <textarea style={area} value={testimonial} onChange={(e) => set("testimonial", e.target.value)} />
       <label style={gStyle.label}>Your name</label>
       {choice("name_style", [["first", "First name"], ["initials", "Initials"], ["anon", "Anonymous"]])}
+      <label style={gStyle.label}>Your title</label>
+      <select aria-label="Your title" style={{ ...gStyle.input, width: "100%", marginBottom: 10 }} value={f.title || "parent"} onChange={(e) => set("title", e.target.value)}>
+        {[["mum", "Mum"], ["dad", "Dad"], ["parent", "Parent"], ["caregiver", "Caregiver"], ["other", "Other (write your own)"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+      {f.title === "other" && (
+        <input aria-label="Your own title" placeholder="Type your title, e.g. Nan"
+          style={{ ...gStyle.input, width: "100%", boxSizing: "border-box", marginBottom: 10 }} value={f.title_other || ""} onChange={(e) => set("title_other", e.target.value)} />
+      )}
       <label style={gStyle.label}>Your child's first name</label>
       <input style={{ ...gStyle.input, width: "100%", boxSizing: "border-box", marginBottom: 8 }} value={f.child_name || ""} onChange={(e) => set("child_name", e.target.value)} />
       {choice("child_style", [["initial", "Show initial only (e.g. Baby E)"], ["name", "Show first name"], ["other", "Other (write your own)"]])}
